@@ -1,0 +1,17 @@
+[package]
+name = "qrypt-consensus"
+description = "Deterministic consensus engine, UTXO state, fork choice and reorgs for QRYPT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+primitive-types.workspace = true
+qrypt-core.workspace = true
+qrypt-crypto.workspace = true
+qrypt-transaction.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

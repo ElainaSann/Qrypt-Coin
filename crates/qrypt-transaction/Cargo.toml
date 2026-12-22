@@ -1,0 +1,11 @@
+[package]
+name = "qrypt-transaction"
+description = "Transaction signing, canonical signing preimage and validation for QRYPT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qrypt-core.workspace = true
+qrypt-crypto.workspace = true
+thiserror.workspace = true

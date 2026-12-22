@@ -1,0 +1,18 @@
+[package]
+name = "qrypt-crypto"
+description = "SHA3-256, ML-DSA-65 and address primitives for QRYPT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bs58.workspace = true
+hex.workspace = true
+ml-dsa.workspace = true
+serde.workspace = true
+sha3.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

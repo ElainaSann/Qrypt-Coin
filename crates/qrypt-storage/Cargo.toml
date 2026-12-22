@@ -1,0 +1,14 @@
+[package]
+name = "qrypt-storage"
+description = "Versioned redb-backed persistent blockchain storage for QRYPT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qrypt-consensus.workspace = true
+qrypt-core.workspace = true
+qrypt-crypto.workspace = true
+redb.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

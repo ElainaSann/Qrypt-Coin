@@ -1,0 +1,15 @@
+[package]
+name = "qrypt-core"
+description = "Deterministic, consensus-critical data structures and parameters for QRYPT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+primitive-types.workspace = true
+qrypt-crypto.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

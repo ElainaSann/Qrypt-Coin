@@ -1,0 +1,13 @@
+[package]
+name = "qrypt-mempool"
+description = "Bounded, fee-prioritized unconfirmed transaction pool for QRYPT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qrypt-consensus.workspace = true
+qrypt-core.workspace = true
+qrypt-crypto.workspace = true
+qrypt-transaction.workspace = true
+thiserror.workspace = true
