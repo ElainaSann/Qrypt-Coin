@@ -26,7 +26,11 @@ pub enum ConsensusError {
     #[error("coinbase validation failed: {0}")]
     Coinbase(#[from] TxError),
     #[error("transaction {index} failed validation: {source}", index = .index)]
-    Transaction { index: usize, #[source] source: TxError },
+    Transaction {
+        index: usize,
+        #[source]
+        source: TxError,
+    },
     #[error("total supply cap exceeded")]
     SupplyCapExceeded,
     #[error("amount error: {0}")]

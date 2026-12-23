@@ -8,8 +8,10 @@ pub mod codec;
 pub mod keys;
 
 pub use address::{Address, AddressError, NetworkKind};
-pub use codec::{Decode, Encode, Reader, CodecError};
-pub use keys::{KeyPair, Signature, CryptoError, ML_DSA_65_PUBKEY_LEN, ML_DSA_65_SEED_LEN, ML_DSA_65_SIG_LEN};
+pub use codec::{CodecError, Decode, Encode, Reader};
+pub use keys::{
+    CryptoError, KeyPair, ML_DSA_65_PUBKEY_LEN, ML_DSA_65_SEED_LEN, ML_DSA_65_SIG_LEN, Signature,
+};
 
 use sha3::{Digest, Sha3_256};
 

@@ -2,7 +2,9 @@
 
 use crate::amount::Amount;
 use crate::{Hash, sha3_256d};
-use qrypt_crypto::codec::{CodecError, Decode, Encode, Reader, put_bytes, put_hash, put_u16, put_u32, put_u64};
+use qrypt_crypto::codec::{
+    CodecError, Decode, Encode, Reader, put_bytes, put_hash, put_u16, put_u32, put_u64,
+};
 use serde::{Deserialize, Serialize};
 
 pub const TX_FORMAT_VERSION: u16 = 1;
@@ -43,7 +45,11 @@ impl Decode for TransactionInput {
             1 => Some(r.u64()?),
             _ => return Err(CodecError::InvalidValue("invalid coinbase_height tag")),
         };
-        Ok(Self { prev_tx, prev_out, coinbase_height })
+        Ok(Self {
+            prev_tx,
+            prev_out,
+            coinbase_height,
+        })
     }
 }
 
@@ -105,8 +111,15 @@ impl Transaction {
     }
 
     fn estimated_size(&self) -> usize {
-        2 + 4 + self.inputs.len() * 45 + 4 + self.outputs.len() * 40
-            + 8 + 4 + self.public_key.len() + 4 + self.signature.len()
+        2 + 4
+            + self.inputs.len() * 45
+            + 4
+            + self.outputs.len() * 40
+            + 8
+            + 4
+            + self.public_key.len()
+            + 4
+            + self.signature.len()
     }
 
     pub fn tx_hash(&self) -> Hash {
@@ -174,7 +187,10 @@ impl Decode for Transaction {
         let version = r.u16()?;
         let n_in = r.u32()?;
         if n_in > 4_096 {
-            return Err(CodecError::LengthLimit { len: n_in as usize, limit: 4_096 });
+            return Err(CodecError::LengthLimit {
+                len: n_in as usize,
+                limit: 4_096,
+            });
         }
         let mut inputs = Vec::with_capacity(n_in as usize);
         for _ in 0..n_in {
@@ -182,7 +198,10 @@ impl Decode for Transaction {
         }
         let n_out = r.u32()?;
         if n_out > 4_096 {
-            return Err(CodecError::LengthLimit { len: n_out as usize, limit: 4_096 });
+            return Err(CodecError::LengthLimit {
+                len: n_out as usize,
+                limit: 4_096,
+            });
         }
         let mut outputs = Vec::with_capacity(n_out as usize);
         for _ in 0..n_out {
@@ -191,12 +210,24 @@ impl Decode for Transaction {
         let lock_time = r.u64()?;
         let public_key = r.bytes(4_096)?.to_vec();
         let signature = r.bytes(8_192)?.to_vec();
-        Ok(Self { version, inputs, outputs, lock_time, public_key, signature })
+        Ok(Self {
+            version,
+            inputs,
+            outputs,
+            lock_time,
+            public_key,
+            signature,
+        })
     }
 }
 
 /// Coinbase transaction constructor (always height-bound).
-pub fn make_coinbase(height: u64, reward: Amount, pubkey_hash: Hash, commitment: Hash) -> Transaction {
+pub fn make_coinbase(
+    height: u64,
+    reward: Amount,
+    pubkey_hash: Hash,
+    commitment: Hash,
+) -> Transaction {
     Transaction {
         version: TX_FORMAT_VERSION,
         inputs: vec![TransactionInput {
@@ -204,7 +235,10 @@ pub fn make_coinbase(height: u64, reward: Amount, pubkey_hash: Hash, commitment:
             prev_out: COINBASE_NULL_INDEX,
             coinbase_height: Some(height),
         }],
-        outputs: vec![TransactionOutput { value: reward, pubkey_hash }],
+        outputs: vec![TransactionOutput {
+            value: reward,
+            pubkey_hash,
+        }],
         lock_time: 0,
         public_key: Vec::new(),
         signature: commitment.to_vec(),
@@ -227,7 +261,10 @@ mod tests {
                 prev_out: 3,
                 coinbase_height: None,
             }],
-            outputs: vec![TransactionOutput { value: Amount(1_234), pubkey_hash: [9u8; 32] }],
+            outputs: vec![TransactionOutput {
+                value: Amount(1_234),
+                pubkey_hash: [9u8; 32],
+            }],
             lock_time: 0,
             public_key: vec![1u8; 1952],
             signature: vec![2u8; 3309],
@@ -246,7 +283,14 @@ mod tests {
         put_u32(&mut pre, 0x5152_5401);
         cb.signing_parts(&mut pre);
         assert!(pre.len() > 60);
-        let regular = Transaction { inputs: vec![TransactionInput { prev_tx: [1; 32], prev_out: 0, coinbase_height: None }], ..cb.clone() };
+        let regular = Transaction {
+            inputs: vec![TransactionInput {
+                prev_tx: [1; 32],
+                prev_out: 0,
+                coinbase_height: None,
+            }],
+            ..cb.clone()
+        };
         assert!(!regular.is_coinbase());
     }
 }

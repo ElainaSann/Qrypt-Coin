@@ -23,7 +23,9 @@ pub enum AmountError {
 }
 
 /// An integer amount in base units. Never uses floating point.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct Amount(pub u64);
 
@@ -40,11 +42,17 @@ impl Amount {
     }
 
     pub fn checked_add(self, rhs: Self) -> Result<Self, AmountError> {
-        self.0.checked_add(rhs.0).map(Amount).ok_or(AmountError::Overflow)
+        self.0
+            .checked_add(rhs.0)
+            .map(Amount)
+            .ok_or(AmountError::Overflow)
     }
 
     pub fn checked_sub(self, rhs: Self) -> Result<Self, AmountError> {
-        self.0.checked_sub(rhs.0).map(Amount).ok_or(AmountError::Underflow)
+        self.0
+            .checked_sub(rhs.0)
+            .map(Amount)
+            .ok_or(AmountError::Underflow)
     }
 
     /// Format as a decimal QRT string with 8 decimal places.
@@ -118,7 +126,10 @@ mod tests {
     fn decimal_parsing_and_formatting() {
         assert_eq!(Amount::parse_qrt("50").unwrap(), Amount(50 * COIN));
         assert_eq!(Amount::parse_qrt("0.00000001").unwrap(), Amount(1));
-        assert_eq!(Amount::parse_qrt("21.00000000").unwrap().to_qrt_string(), "21.00000000");
+        assert_eq!(
+            Amount::parse_qrt("21.00000000").unwrap().to_qrt_string(),
+            "21.00000000"
+        );
         assert!(Amount::parse_qrt("1.123456789").is_err());
         assert!(Amount::parse_qrt("-1").is_err());
         assert!(Amount::parse_qrt("1e5").is_err());
@@ -130,7 +141,10 @@ mod tests {
         assert_eq!(block_subsidy(0, 210_000, 0).units(), 50 * COIN);
         assert_eq!(block_subsidy(209_999, 210_000, 0).units(), 50 * COIN);
         assert_eq!(block_subsidy(210_000, 210_000, 0).units(), 25 * COIN);
-        assert_eq!(block_subsidy(420_000, 210_000, 0).units(), 12 * COIN + COIN / 2);
+        assert_eq!(
+            block_subsidy(420_000, 210_000, 0).units(),
+            12 * COIN + COIN / 2
+        );
         assert_eq!(block_subsidy(0, 210_000, MAX_SUPPLY - 10).units(), 10);
         assert_eq!(block_subsidy(0, 210_000, MAX_SUPPLY).units(), 0);
     }

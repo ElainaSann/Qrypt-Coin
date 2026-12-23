@@ -56,7 +56,10 @@ impl<'a> Reader<'a> {
     }
 
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], CodecError> {
-        let end = self.pos.checked_add(n).ok_or(CodecError::UnexpectedEof(self.pos))?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .ok_or(CodecError::UnexpectedEof(self.pos))?;
         if end > self.data.len() {
             return Err(CodecError::UnexpectedEof(self.pos));
         }
@@ -88,7 +91,10 @@ impl<'a> Reader<'a> {
     pub fn bytes(&mut self, max_len: usize) -> Result<&'a [u8], CodecError> {
         let len = self.u32()? as usize;
         if len > max_len {
-            return Err(CodecError::LengthLimit { len, limit: max_len });
+            return Err(CodecError::LengthLimit {
+                len,
+                limit: max_len,
+            });
         }
         self.take(len)
     }
@@ -135,6 +141,9 @@ mod tests {
         let mut buf = Vec::new();
         put_bytes(&mut buf, &[9; 10]);
         let mut r = Reader::new(&buf);
-        assert_eq!(r.bytes(5), Err(CodecError::LengthLimit { len: 10, limit: 5 }));
+        assert_eq!(
+            r.bytes(5),
+            Err(CodecError::LengthLimit { len: 10, limit: 5 })
+        );
     }
 }

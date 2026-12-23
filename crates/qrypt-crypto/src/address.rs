@@ -83,7 +83,10 @@ pub struct Address {
 
 impl Address {
     pub fn new(network: NetworkKind, pubkey_hash: Hash) -> Self {
-        Self { network, pubkey_hash }
+        Self {
+            network,
+            pubkey_hash,
+        }
     }
 
     /// Derive the address from an encoded ML-DSA verifying key.
@@ -100,18 +103,23 @@ impl Address {
     }
 
     /// Encode as a prefixed Base58Check address string.
-    pub fn to_string(&self) -> String {
+    fn encoded(&self) -> String {
         let mut raw = [0u8; 36];
         raw[0..32].copy_from_slice(&self.pubkey_hash);
         raw[32..36].copy_from_slice(&Self::checksum(self.network, &self.pubkey_hash));
-        format!("{}{}", self.network.prefix(), bs58::encode(raw).into_string())
+        format!(
+            "{}{}",
+            self.network.prefix(),
+            bs58::encode(raw).into_string()
+        )
     }
 
     /// Parse and verify an address string, including checksum and network prefix.
     pub fn parse(s: &str) -> Result<Self, AddressError> {
         let mut chars = s.chars();
         let prefix = chars.next().ok_or(AddressError::InvalidLength(0))?;
-        let network = NetworkKind::from_prefix(prefix).ok_or(AddressError::UnknownPrefix(prefix))?;
+        let network =
+            NetworkKind::from_prefix(prefix).ok_or(AddressError::UnknownPrefix(prefix))?;
         let raw = bs58::decode(chars.as_str()).into_vec()?;
         if raw.len() != 36 {
             return Err(AddressError::InvalidLength(raw.len()));
@@ -122,13 +130,16 @@ impl Address {
         if raw[32..36] != expected {
             return Err(AddressError::ChecksumMismatch);
         }
-        Ok(Self { network, pubkey_hash })
+        Ok(Self {
+            network,
+            pubkey_hash,
+        })
     }
 }
 
 impl std::fmt::Display for Address {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.to_string())
+        f.write_str(&self.encoded())
     }
 }
 
@@ -164,17 +175,24 @@ mod tests {
     #[test]
     fn regtest_and_testnet_prefixes() {
         let kp = KeyPair::generate();
-        assert!(Address::from_public_key(NetworkKind::Testnet, kp.public_key())
-            .to_string()
-            .starts_with('T'));
-        assert!(Address::from_public_key(NetworkKind::Regtest, kp.public_key())
-            .to_string()
-            .starts_with('R'));
+        assert!(
+            Address::from_public_key(NetworkKind::Testnet, kp.public_key())
+                .to_string()
+                .starts_with('T')
+        );
+        assert!(
+            Address::from_public_key(NetworkKind::Regtest, kp.public_key())
+                .to_string()
+                .starts_with('R')
+        );
     }
 
     #[test]
     fn rejects_invalid_prefixes() {
-        assert_eq!(Address::parse("Xabc"), Err(AddressError::UnknownPrefix('X')));
+        assert_eq!(
+            Address::parse("Xabc"),
+            Err(AddressError::UnknownPrefix('X'))
+        );
         assert_eq!(Address::parse(""), Err(AddressError::InvalidLength(0)));
     }
 }

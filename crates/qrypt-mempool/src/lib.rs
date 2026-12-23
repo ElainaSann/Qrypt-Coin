@@ -173,7 +173,11 @@ impl Mempool {
         if self.entries.is_empty() {
             return self.config.min_fee_per_kb;
         }
-        let mut rates: Vec<u64> = self.entries.values().map(MempoolEntry::fee_per_kb).collect();
+        let mut rates: Vec<u64> = self
+            .entries
+            .values()
+            .map(MempoolEntry::fee_per_kb)
+            .collect();
         rates.sort_unstable();
         rates[rates.len() / 2]
     }
@@ -232,12 +236,20 @@ impl Mempool {
             spent_by: &self.spent_by,
             next_height,
         };
-        let fee = validate_transaction(&tx, &view, next_height, &self.params, self.genesis_hash)?.units();
-        if ((fee as u128).saturating_mul(1_000) / (size.max(1) as u128)) < self.config.min_fee_per_kb as u128 {
+        let fee =
+            validate_transaction(&tx, &view, next_height, &self.params, self.genesis_hash)?.units();
+        if ((fee as u128).saturating_mul(1_000) / (size.max(1) as u128))
+            < self.config.min_fee_per_kb as u128
+        {
             return Err(MempoolError::LowFee { fee, size });
         }
 
-        let entry = MempoolEntry { tx, hash, fee, size };
+        let entry = MempoolEntry {
+            tx,
+            hash,
+            fee,
+            size,
+        };
         let ancestors = self.ancestor_set(&entry);
         if ancestors.len() > self.config.max_ancestors {
             return Err(MempoolError::TooManyAncestors(ancestors.len()));
@@ -247,20 +259,57 @@ impl Mempool {
             return Err(MempoolError::TooManyDescendants(descendants.len()));
         }
 
-        if entry.size > self.config.max_bytes || self.entries.len() + 1 > self.config.max_txs {
+        if entry.size > self.config.max_bytes {
             return Err(MempoolError::Full);
         }
         let candidate_rate = self.package_rate(&entry, &ancestors);
-        while self.total_bytes + entry.size > self.config.max_bytes
-            || self.entries.len() + 1 > self.config.max_txs
+        // Plan evictions before mutating the pool so a failed `Full` never leaves the
+        // pool partially evicted. Only leaf entries (no remaining in-pool descendants)
+        // that are not ancestors of the candidate may be evicted.
+        let mut to_evict: Vec<Hash> = Vec::new();
+        let mut planned_removed: HashSet<Hash> = HashSet::new();
+        let mut remaining_bytes = self.total_bytes;
+        let mut remaining_count = self.entries.len();
+        while remaining_bytes + entry.size > self.config.max_bytes
+            || remaining_count + 1 > self.config.max_txs
         {
-            let Some(worst) = self.worst_evictable() else {
+            let mut worst: Option<&MempoolEntry> = None;
+            for existing in self.entries.values() {
+                if ancestors.contains(&existing.hash) || planned_removed.contains(&existing.hash) {
+                    continue;
+                }
+                let has_remaining_descendant = self
+                    .descendant_set(&existing.hash)
+                    .iter()
+                    .any(|h| !planned_removed.contains(h));
+                if has_remaining_descendant {
+                    continue;
+                }
+                let worse = match worst {
+                    None => true,
+                    Some(current) => {
+                        existing.fee_rate() < current.fee_rate()
+                            || (existing.fee_rate() == current.fee_rate()
+                                && existing.hash > current.hash)
+                    }
+                };
+                if worse {
+                    worst = Some(existing);
+                }
+            }
+            let Some(worst) = worst else {
                 return Err(MempoolError::Full);
             };
             if worst.fee_rate() >= candidate_rate {
                 return Err(MempoolError::Full);
             }
-            self.remove_internal(&worst.hash);
+            planned_removed.insert(worst.hash);
+            to_evict.push(worst.hash);
+            remaining_bytes -= worst.size;
+            remaining_count -= 1;
+        }
+        for hash in to_evict {
+            self.remove_internal(&hash);
         }
 
         for input in &entry.tx.inputs {
@@ -387,7 +436,10 @@ impl Mempool {
                 used_bytes += entry.size;
             }
         }
-        ordered.into_iter().map(|h| self.entries[&h].tx.clone()).collect()
+        ordered
+            .into_iter()
+            .map(|h| self.entries[&h].tx.clone())
+            .collect()
     }
 
     fn ancestor_set(&self, entry: &MempoolEntry) -> HashSet<Hash> {
@@ -415,9 +467,7 @@ impl Mempool {
                 if out.contains(h) || *h == *hash {
                     continue;
                 }
-                if entry.tx.inputs.iter().any(|i| i.prev_tx == cur)
-                    && out.insert(*h)
-                {
+                if entry.tx.inputs.iter().any(|i| i.prev_tx == cur) && out.insert(*h) {
                     stack.push(*h);
                 }
             }
@@ -427,18 +477,16 @@ impl Mempool {
 
     fn package_rate(&self, entry: &MempoolEntry, pkg: &HashSet<Hash>) -> u128 {
         let fee = entry.fee as u128
-            + pkg.iter().map(|h| self.entries[h].fee as u128).sum::<u128>();
+            + pkg
+                .iter()
+                .map(|h| self.entries[h].fee as u128)
+                .sum::<u128>();
         let size = entry.size as u128
-            + pkg.iter().map(|h| self.entries[h].size as u128).sum::<u128>();
+            + pkg
+                .iter()
+                .map(|h| self.entries[h].size as u128)
+                .sum::<u128>();
         fee.saturating_mul(1_000_000) / size.max(1)
-    }
-
-    fn worst_evictable(&self) -> Option<MempoolEntry> {
-        self.entries
-            .values()
-            .filter(|e| self.descendant_set(&e.hash).is_empty())
-            .min_by(|a, b| a.fee_rate().cmp(&b.fee_rate()).then_with(|| b.hash.cmp(&a.hash)))
-            .cloned()
     }
 
     fn remove_internal(&mut self, hash: &Hash) {
@@ -485,7 +533,11 @@ impl<V: UtxoView> UtxoView for TemplateUtxoView<'_, V> {
         // An outpoint spent by a chosen transaction is no longer available.
         for h in self.chosen {
             if let Some(entry) = self.mempool.entries.get(h)
-                && entry.tx.inputs.iter().any(|i| i.prev_tx == *prev_tx && i.prev_out == prev_out)
+                && entry
+                    .tx
+                    .inputs
+                    .iter()
+                    .any(|i| i.prev_tx == *prev_tx && i.prev_out == prev_out)
             {
                 return None;
             }
@@ -513,7 +565,10 @@ pub fn package_fee<V: UtxoView>(
         if tx.total_output()?.units() > MAX_SUPPLY {
             return Err(TxError::OutputExceedsSupply);
         }
-        let view = WorkingView { chain: chain_view, working: &working };
+        let view = WorkingView {
+            chain: chain_view,
+            working: &working,
+        };
         let fee = validate_transaction(tx, &view, next_height, params, genesis_hash)?.units();
         for input in &tx.inputs {
             working.remove(&(input.prev_tx, input.prev_out));
@@ -529,7 +584,9 @@ pub fn package_fee<V: UtxoView>(
                 },
             );
         }
-        total = total.checked_add(fee).ok_or(TxError::Amount(qrypt_core::amount::AmountError::Overflow))?;
+        total = total
+            .checked_add(fee)
+            .ok_or(TxError::Amount(qrypt_core::amount::AmountError::Overflow))?;
     }
     Ok(total)
 }
@@ -596,10 +653,21 @@ mod tests {
             for i in 0..6u32 {
                 view.0.insert(
                     (funding, i),
-                    Utxo { value: Amount(10 * COIN), pubkey_hash: owner, created_height: 0, is_coinbase: false },
+                    Utxo {
+                        value: Amount(10 * COIN),
+                        pubkey_hash: owner,
+                        created_height: 0,
+                        is_coinbase: false,
+                    },
                 );
             }
-            Self { params, genesis_hash, kp, view, funding }
+            Self {
+                params,
+                genesis_hash,
+                kp,
+                view,
+                funding,
+            }
         }
 
         fn tx(&self, prev: (Hash, u32), out_value: u64, dest: Hash) -> Transaction {
@@ -610,7 +678,10 @@ mod tests {
                     prev_out: prev.1,
                     coinbase_height: None,
                 }],
-                outputs: vec![TransactionOutput { value: Amount(out_value), pubkey_hash: dest }],
+                outputs: vec![TransactionOutput {
+                    value: Amount(out_value),
+                    pubkey_hash: dest,
+                }],
                 lock_time: 0,
                 public_key: Vec::new(),
                 signature: Vec::new(),
@@ -641,10 +712,19 @@ mod tests {
         // Missing UTXO / bad signature / low fee are all rejected.
         let mut missing = f.tx(([9u8; 32], 0), 9 * COIN, [1u8; 32]);
         sign_transaction(&mut missing, &f.kp, f.params.network, f.genesis_hash).unwrap();
-        assert!(matches!(pool.accept(missing, &f.view, 1), Err(MempoolError::Invalid(TxError::MissingUtxo(..)))));
+        assert!(matches!(
+            pool.accept(missing, &f.view, 1),
+            Err(MempoolError::Invalid(TxError::MissingUtxo(..)))
+        ));
         let low = f.tx((f.funding, 1), 10 * COIN, [1u8; 32]);
         let low_size = low.to_bytes().len();
-        assert_eq!(pool.accept(low, &f.view, 1), Err(MempoolError::LowFee { fee: 0, size: low_size }));
+        assert_eq!(
+            pool.accept(low, &f.view, 1),
+            Err(MempoolError::LowFee {
+                fee: 0,
+                size: low_size
+            })
+        );
     }
 
     #[test]
@@ -652,7 +732,11 @@ mod tests {
         let f = Fixture::new();
         let mut pool = Mempool::new(f.params.clone(), f.genesis_hash, MempoolConfig::default());
         // Low-fee parent, high-fee child spending parent's output: package-aware ordering.
-        let parent = f.tx((f.funding, 0), 10 * COIN - 6_000, sha3_256(f.kp.public_key()));
+        let parent = f.tx(
+            (f.funding, 0),
+            10 * COIN - 6_000,
+            sha3_256(f.kp.public_key()),
+        );
         let child = f.tx((parent.tx_hash(), 0), 9 * COIN - 50_000, [2u8; 32]);
         let high = f.tx((f.funding, 1), 8 * COIN - 200_000, [3u8; 32]);
         pool.accept(parent.clone(), &f.view, 1).unwrap();
@@ -663,14 +747,23 @@ mod tests {
         let selected = pool.select_for_block(&f.view, 1, f.params.max_block_size, 100);
         assert_eq!(selected.len(), 3);
         let pos = |h: Hash| selected.iter().position(|t| t.tx_hash() == h).unwrap();
-        assert!(pos(parent.tx_hash()) < pos(child.tx_hash()), "parent must precede child");
-        assert_eq!(package_fee(&selected, &f.view, 1, &f.params, f.genesis_hash).unwrap(), 256_000);
+        assert!(
+            pos(parent.tx_hash()) < pos(child.tx_hash()),
+            "parent must precede child"
+        );
+        assert_eq!(
+            package_fee(&selected, &f.view, 1, &f.params, f.genesis_hash).unwrap(),
+            300_250_000
+        );
     }
 
     #[test]
     fn evicts_lowest_fee_when_full_and_respects_limits() {
         let f = Fixture::new();
-        let config = MempoolConfig { max_txs: 2, ..MempoolConfig::default() };
+        let config = MempoolConfig {
+            max_txs: 2,
+            ..MempoolConfig::default()
+        };
         let mut pool = Mempool::new(f.params.clone(), f.genesis_hash, config);
         let a = f.tx((f.funding, 0), 10 * COIN - 10_000, [1u8; 32]); // fee 10_000
         let b = f.tx((f.funding, 1), 10 * COIN - 10_000_000, [2u8; 32]); // fee 10_000_000
@@ -681,11 +774,17 @@ mod tests {
         assert!(pool.contains(&a.tx_hash()));
 
         pool.accept(c.clone(), &f.view, 1).unwrap();
-        assert!(!pool.contains(&a.tx_hash()), "lowest-fee entry must be evicted");
+        assert!(
+            !pool.contains(&a.tx_hash()),
+            "lowest-fee entry must be evicted"
+        );
         assert!(pool.contains(&b.tx_hash()));
         assert!(pool.contains(&c.tx_hash()));
         assert_eq!(pool.len(), 2);
-        assert_eq!(pool.total_bytes(), pool.entries().iter().map(|e| e.size).sum::<usize>());
+        assert_eq!(
+            pool.total_bytes(),
+            pool.entries().iter().map(|e| e.size).sum::<usize>()
+        );
     }
 
     #[test]
@@ -694,7 +793,12 @@ mod tests {
         let mut view = f.view.clone();
         view.0.insert(
             (f.funding, 0),
-            Utxo { value: Amount(10 * COIN), pubkey_hash: sha3_256(f.kp.public_key()), created_height: 10, is_coinbase: true },
+            Utxo {
+                value: Amount(10 * COIN),
+                pubkey_hash: sha3_256(f.kp.public_key()),
+                created_height: 10,
+                is_coinbase: true,
+            },
         );
         let mut pool = Mempool::new(f.params.clone(), f.genesis_hash, MempoolConfig::default());
         let tx = f.tx((f.funding, 0), 9 * COIN, [1u8; 32]);
@@ -725,6 +829,77 @@ mod tests {
         cycle.inputs[0].prev_tx = child.tx_hash();
         cycle.inputs[0].prev_out = 0;
         sign_transaction(&mut cycle, &f.kp, f.params.network, f.genesis_hash).unwrap();
-        assert!(matches!(pool.accept(cycle, &f.view, 1), Err(MempoolError::Invalid(TxError::MissingUtxo(..)))));
+        assert!(matches!(
+            pool.accept(cycle, &f.view, 1),
+            Err(MempoolError::Invalid(TxError::MissingUtxo(..)))
+        ));
+    }
+
+    #[test]
+    fn failed_eviction_leaves_pool_completely_unchanged() {
+        let f = Fixture::new();
+        let config = MempoolConfig {
+            max_txs: 2,
+            ..MempoolConfig::default()
+        };
+        let mut pool = Mempool::new(f.params.clone(), f.genesis_hash, config);
+        let a = f.tx((f.funding, 0), 10 * COIN - 10_000, [1u8; 32]);
+        let b = f.tx((f.funding, 1), 10 * COIN - 10_000_000, [2u8; 32]);
+        pool.accept(a.clone(), &f.view, 1).unwrap();
+        pool.accept(b.clone(), &f.view, 1).unwrap();
+        // Candidate rate is below every existing entry (10_000 fee is the lowest) but still
+        // above the minimum fee rate so the rejection comes from capacity, not LowFee.
+        let cheap = f.tx((f.funding, 2), 10 * COIN - 6_000, [3u8; 32]);
+        assert_eq!(pool.accept(cheap, &f.view, 1), Err(MempoolError::Full));
+        assert_eq!(pool.len(), 2);
+        assert!(pool.contains(&a.tx_hash()));
+        assert!(pool.contains(&b.tx_hash()));
+        let total: usize = pool.entries().iter().map(|e| e.size).sum();
+        assert_eq!(pool.total_bytes(), total);
+    }
+
+    #[test]
+    fn respects_byte_limit_and_evicts_but_never_an_ancestor_of_candidate() {
+        let f = Fixture::new();
+        let sample = f.tx((f.funding, 0), 10 * COIN - 10_000, [1u8; 32]);
+        let tx_size = sample.to_bytes().len();
+        let config = MempoolConfig {
+            max_txs: 100,
+            max_bytes: tx_size * 2,
+            ..MempoolConfig::default()
+        };
+        let mut pool = Mempool::new(f.params.clone(), f.genesis_hash, config);
+        let a = sample;
+        let b = f.tx((f.funding, 1), 10 * COIN - 10_000_000, [2u8; 32]);
+        pool.accept(a.clone(), &f.view, 1).unwrap();
+        pool.accept(b.clone(), &f.view, 1).unwrap();
+        let c = f.tx((f.funding, 2), 10 * COIN - 100_000_000, [3u8; 32]);
+        pool.accept(c.clone(), &f.view, 1).unwrap();
+        assert!(!pool.contains(&a.tx_hash()));
+        assert!(pool.contains(&b.tx_hash()));
+        assert!(pool.contains(&c.tx_hash()));
+        assert!(pool.total_bytes() <= pool.config().max_bytes);
+
+        // A child whose low-fee parent is the only evictable-looking entry must not cause the
+        // parent to be evicted (that would orphan the child and mutate the pool into
+        // inconsistency). With room for only 1.5 transactions, accepting the child of the
+        // sole entry must fail and leave the pool untouched.
+        let owner = sha3_256(f.kp.public_key());
+        let low = f.tx((f.funding, 3), 10 * COIN - 20_000, owner);
+        let mut pool = Mempool::new(
+            f.params.clone(),
+            f.genesis_hash,
+            MempoolConfig {
+                max_bytes: tx_size + tx_size / 2,
+                ..pool.config().clone()
+            },
+        );
+        pool.accept(low.clone(), &f.view, 1).unwrap();
+        let child = f.tx((low.tx_hash(), 0), 9 * COIN - 90_000_000, [5u8; 32]);
+        let res = pool.accept(child, &f.view, 1);
+        assert_eq!(res, Err(MempoolError::Full));
+        assert!(pool.contains(&low.tx_hash()));
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool.total_bytes(), low.to_bytes().len());
     }
 }

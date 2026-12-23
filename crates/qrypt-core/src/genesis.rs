@@ -36,7 +36,10 @@ pub fn genesis_block(params: &Params) -> GenesisBlock {
         target: u256_to_bytes(params.pow_limit),
         nonce: params.genesis_nonce,
     };
-    let block = Block { header, transactions: vec![coinbase] };
+    let block = Block {
+        header,
+        transactions: vec![coinbase],
+    };
     let hash = block.hash();
     GenesisBlock { block, hash }
 }
@@ -59,17 +62,25 @@ pub fn genesis_hash(network: NetworkKind) -> Hash {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::target::meets_target;
     use qrypt_crypto::Decode;
 
     #[test]
     fn genesis_is_pow_valid_and_deterministic() {
-        for network in [NetworkKind::Mainnet, NetworkKind::Testnet, NetworkKind::Regtest] {
+        for network in [
+            NetworkKind::Mainnet,
+            NetworkKind::Testnet,
+            NetworkKind::Regtest,
+        ] {
             let params = Params::for_network(network);
             let g = genesis_block(&params);
             assert!(meets_target(&g.hash, &g.block.header.target));
             assert_eq!(g.block.header.merkle_root, g.block.computed_merkle_root());
             assert!(g.block.coinbase().unwrap().is_coinbase());
-            assert_eq!(g.block.coinbase().unwrap().total_output().unwrap().units(), 50 * crate::COIN);
+            assert_eq!(
+                g.block.coinbase().unwrap().total_output().unwrap().units(),
+                50 * crate::COIN
+            );
             assert_eq!(g.hash, genesis_hash(network));
             assert_eq!(Block::from_bytes(&g.block.to_bytes()).unwrap(), g.block);
         }

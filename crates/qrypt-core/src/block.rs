@@ -1,8 +1,8 @@
 //! Block header and block structures with deterministic canonical encoding.
 
 use crate::merkle::merkle_root;
-use crate::{Hash, sha3_256};
 use crate::transaction::Transaction;
+use crate::{Hash, sha3_256};
 use qrypt_crypto::codec::{CodecError, Decode, Encode, Reader, put_u16, put_u32, put_u64};
 use serde::{Deserialize, Serialize};
 
@@ -81,7 +81,13 @@ impl Block {
     }
 
     pub fn computed_merkle_root(&self) -> Hash {
-        merkle_root(&self.transactions.iter().map(Transaction::tx_hash).collect::<Vec<_>>())
+        merkle_root(
+            &self
+                .transactions
+                .iter()
+                .map(Transaction::tx_hash)
+                .collect::<Vec<_>>(),
+        )
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -115,13 +121,19 @@ impl Decode for Block {
         let header = BlockHeader::decode_from(r)?;
         let count = r.u32()?;
         if count > 4_096 {
-            return Err(CodecError::LengthLimit { len: count as usize, limit: 4_096 });
+            return Err(CodecError::LengthLimit {
+                len: count as usize,
+                limit: 4_096,
+            });
         }
         let mut transactions = Vec::with_capacity(count as usize);
         for _ in 0..count {
             transactions.push(Transaction::decode_from(r)?);
         }
-        Ok(Self { header, transactions })
+        Ok(Self {
+            header,
+            transactions,
+        })
     }
 }
 
@@ -138,13 +150,18 @@ mod tests {
             prev_hash: [0u8; 32],
             merkle_root: [1u8; 32],
             timestamp: 1_700_000_000,
-            target: [0x00, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            target: [
+                0x00, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+            ],
             nonce: 42,
         };
         assert_eq!(header.to_bytes().len(), HEADER_SIZE);
         let cb = make_coinbase(1, Amount(5_000_000_000), [2u8; 32], [3u8; 32]);
-        let block = Block { header, transactions: vec![cb.clone()] };
+        let block = Block {
+            header,
+            transactions: vec![cb.clone()],
+        };
         assert_eq!(block.computed_merkle_root(), cb.tx_hash());
         assert_eq!(Block::from_bytes(&block.to_bytes()).unwrap(), block);
     }

@@ -5,10 +5,14 @@ pub mod engine;
 pub mod error;
 pub mod validation;
 
-pub use backend::{BlockMeta, BlockUndo, ChainBackend, ChainState, CommitOp, MemoryBackend, UtxoKey};
+pub use backend::{
+    BlockMeta, BlockUndo, ChainBackend, ChainState, CommitOp, MemoryBackend, UtxoKey,
+};
 pub use engine::{AcceptResult, Consensus};
 pub use error::ConsensusError;
-pub use validation::{MapUtxoView, UtxoOverlay, ValidatedBlock, expected_target, validate_block};
+pub use validation::{
+    BlockContext, MapUtxoView, UtxoOverlay, ValidatedBlock, expected_target, validate_block,
+};
 
 #[cfg(test)]
 mod tests;

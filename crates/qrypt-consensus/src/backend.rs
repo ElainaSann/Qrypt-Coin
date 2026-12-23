@@ -4,9 +4,9 @@
 
 use crate::error::ConsensusError;
 use primitive_types::U256;
+use qrypt_core::Hash;
 use qrypt_core::block::Block;
 use qrypt_core::transaction::Utxo;
-use qrypt_core::Hash;
 use serde::{Deserialize, Serialize};
 
 /// Metadata committed for every valid block (including side branches).
@@ -42,11 +42,25 @@ pub struct ChainState {
 /// Atomic commit operations. A backend must apply all operations in a single transaction.
 #[derive(Debug, Clone)]
 pub enum CommitOp {
-    PutBlock { block: Block, meta: BlockMeta, undo: BlockUndo },
-    SetMainHash { height: u64, hash: Hash },
-    DeleteMainHash { height: u64 },
-    PutUtxo { key: (Hash, u32), utxo: Utxo },
-    DeleteUtxo { key: (Hash, u32) },
+    PutBlock {
+        block: Block,
+        meta: BlockMeta,
+        undo: BlockUndo,
+    },
+    SetMainHash {
+        height: u64,
+        hash: Hash,
+    },
+    DeleteMainHash {
+        height: u64,
+    },
+    PutUtxo {
+        key: (Hash, u32),
+        utxo: Utxo,
+    },
+    DeleteUtxo {
+        key: (Hash, u32),
+    },
     SetState(ChainState),
 }
 
@@ -102,11 +116,23 @@ impl ChainBackend for MemoryBackend {
     }
 
     fn all_metas(&self) -> Result<Vec<(Hash, BlockMeta)>, ConsensusError> {
-        Ok(self.metas.read().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect())
+        Ok(self
+            .metas
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect())
     }
 
     fn all_utxos(&self) -> Result<Vec<(UtxoKey, Utxo)>, ConsensusError> {
-        Ok(self.utxos.read().unwrap().iter().map(|(k, v)| (*k, v.clone())).collect())
+        Ok(self
+            .utxos
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect())
     }
 
     fn commit(&self, ops: Vec<CommitOp>) -> Result<(), ConsensusError> {
@@ -142,4 +168,3 @@ impl ChainBackend for MemoryBackend {
         Ok(())
     }
 }
-

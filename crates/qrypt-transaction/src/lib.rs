@@ -4,7 +4,7 @@
 
 use qrypt_core::amount::{Amount, AmountError, MAX_SUPPLY};
 use qrypt_core::params::Params;
-use qrypt_core::transaction::{Utxo, TX_FORMAT_VERSION};
+use qrypt_core::transaction::{TX_FORMAT_VERSION, Utxo};
 use qrypt_core::{Hash, NetworkKind, Transaction, sha3_256};
 use qrypt_crypto::codec::{put_hash, put_u32};
 use qrypt_crypto::keys::{
@@ -78,8 +78,11 @@ pub fn sign_transaction(
     network: NetworkKind,
     genesis_hash: Hash,
 ) -> Result<(), TxError> {
-    if tx.version != TX_FORMAT_VERSION || tx.lock_time != 0 {
+    if tx.version != TX_FORMAT_VERSION {
         return Err(TxError::UnsupportedVersion(tx.version));
+    }
+    if tx.lock_time != 0 {
+        return Err(TxError::NonZeroLockTime);
     }
     let preimage = signing_preimage(tx, network, genesis_hash);
     let sig = keypair.sign(&preimage);
@@ -89,10 +92,7 @@ pub fn sign_transaction(
 }
 
 /// Structural checks that do not depend on chain state.
-pub fn validate_transaction_structure(
-    tx: &Transaction,
-    params: &Params,
-) -> Result<(), TxError> {
+pub fn validate_transaction_structure(tx: &Transaction, params: &Params) -> Result<(), TxError> {
     if tx.version != TX_FORMAT_VERSION {
         return Err(TxError::UnsupportedVersion(tx.version));
     }
@@ -141,7 +141,9 @@ pub fn validate_transaction<V: UtxoView>(
     validate_transaction_structure(tx, params)?;
 
     if tx.public_key.len() != ML_DSA_65_PUBKEY_LEN || tx.signature.len() != ML_DSA_65_SIG_LEN {
-        return Err(TxError::Crypto(CryptoError::InvalidSignatureLength(tx.signature.len())));
+        return Err(TxError::Crypto(CryptoError::InvalidSignatureLength(
+            tx.signature.len(),
+        )));
     }
     let owner_hash = sha3_256(&tx.public_key);
     let mut total_in = 0u64;
@@ -152,13 +154,24 @@ pub fn validate_transaction<V: UtxoView>(
         if utxo.pubkey_hash != owner_hash {
             return Err(TxError::OwnerMismatch);
         }
-        if utxo.is_coinbase && utxo.created_height + params.coinbase_maturity > height {
-            return Err(TxError::ImmatureCoinbase);
+        // Overflow-safe maturity check: a `created_height` near `u64::MAX` can never be mature.
+        if utxo.is_coinbase {
+            let mature_at = utxo
+                .created_height
+                .checked_add(params.coinbase_maturity)
+                .ok_or(TxError::ImmatureCoinbase)?;
+            if mature_at > height {
+                return Err(TxError::ImmatureCoinbase);
+            }
         }
-        total_in = total_in.checked_add(utxo.value.units()).ok_or(AmountError::Overflow)?;
+        total_in = total_in
+            .checked_add(utxo.value.units())
+            .ok_or(AmountError::Overflow)?;
     }
     let total_out = tx.total_output()?.units();
-    let fee = total_in.checked_sub(total_out).ok_or(TxError::NegativeFee)?;
+    let fee = total_in
+        .checked_sub(total_out)
+        .ok_or(TxError::NegativeFee)?;
 
     let preimage = signing_preimage(tx, params.network, genesis_hash);
     verify_signature(&tx.public_key, &preimage, &tx.signature)?;
@@ -175,8 +188,11 @@ pub fn validate_coinbase(
     if !tx.is_coinbase() || tx.inputs.len() != 1 || tx.inputs[0].coinbase_height != Some(height) {
         return Err(TxError::InvalidCoinbaseInput);
     }
-    if tx.version != TX_FORMAT_VERSION || tx.lock_time != 0 {
+    if tx.version != TX_FORMAT_VERSION {
         return Err(TxError::UnsupportedVersion(tx.version));
+    }
+    if tx.lock_time != 0 {
+        return Err(TxError::NonZeroLockTime);
     }
     if !tx.public_key.is_empty() {
         return Err(TxError::CoinbaseHasPublicKey);
@@ -194,7 +210,10 @@ pub fn validate_coinbase(
     }
     let total = tx.total_output()?;
     if total != expected_reward {
-        return Err(TxError::CoinbaseRewardMismatch { got: total, expected: expected_reward });
+        return Err(TxError::CoinbaseRewardMismatch {
+            got: total,
+            expected: expected_reward,
+        });
     }
     Ok(())
 }
@@ -246,7 +265,11 @@ mod tests {
     fn dummy_tx(prev_tx: Hash, value: Amount, pubkey_hash: Hash) -> Transaction {
         Transaction {
             version: 1,
-            inputs: vec![TransactionInput { prev_tx, prev_out: 0, coinbase_height: None }],
+            inputs: vec![TransactionInput {
+                prev_tx,
+                prev_out: 0,
+                coinbase_height: None,
+            }],
             outputs: vec![TransactionOutput { value, pubkey_hash }],
             lock_time: 0,
             public_key: Vec::new(),
@@ -296,12 +319,25 @@ mod tests {
         let mut tx = dummy_tx(funding, Amount(9 * COIN), [3u8; 32]);
         sign_transaction(&mut tx, &kp, params.network, gh).unwrap();
         let mut coinbase_view = view.clone();
-        coinbase_view.utxos.get_mut(&(funding, 0)).unwrap().is_coinbase = true;
+        coinbase_view
+            .utxos
+            .get_mut(&(funding, 0))
+            .unwrap()
+            .is_coinbase = true;
         assert_eq!(
-            validate_transaction(&tx, &coinbase_view, params.coinbase_maturity - 1, &params, gh),
+            validate_transaction(
+                &tx,
+                &coinbase_view,
+                params.coinbase_maturity - 1,
+                &params,
+                gh
+            ),
             Err(TxError::ImmatureCoinbase)
         );
-        assert!(validate_transaction(&tx, &coinbase_view, params.coinbase_maturity, &params, gh).is_ok());
+        assert!(
+            validate_transaction(&tx, &coinbase_view, params.coinbase_maturity, &params, gh)
+                .is_ok()
+        );
         let mut missing = tx.clone();
         missing.inputs[0].prev_tx = [8u8; 32];
         assert!(matches!(
@@ -327,7 +363,10 @@ mod tests {
         );
         assert_eq!(
             validate_coinbase(&cb, 5, Amount(49 * COIN), &params),
-            Err(TxError::CoinbaseRewardMismatch { got: Amount(50 * COIN), expected: Amount(49 * COIN) })
+            Err(TxError::CoinbaseRewardMismatch {
+                got: Amount(50 * COIN),
+                expected: Amount(49 * COIN)
+            })
         );
     }
 }

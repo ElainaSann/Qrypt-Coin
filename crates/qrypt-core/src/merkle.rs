@@ -23,7 +23,12 @@ pub fn merkle_root(leaves: &[Hash]) -> Hash {
             let last = *level.last().unwrap();
             level.push(last);
         }
-        level = level.chunks_exact(2).map(|pair| parent(&pair[0], &pair[1])).collect();
+        level = level
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| parent(&pair[0], &pair[1]))
+            .collect();
     }
     level[0]
 }
@@ -46,9 +51,18 @@ pub fn merkle_proof(leaves: &[Hash], index: usize) -> Option<MerkleProof> {
             let last = *level.last().unwrap();
             level.push(last);
         }
-        let sibling = if pos % 2 == 0 { level[pos + 1] } else { level[pos - 1] };
-        siblings.push((sibling, pos % 2 == 0));
-        level = level.chunks_exact(2).map(|pair| parent(&pair[0], &pair[1])).collect();
+        let sibling = if pos.is_multiple_of(2) {
+            level[pos + 1]
+        } else {
+            level[pos - 1]
+        };
+        siblings.push((sibling, pos.is_multiple_of(2)));
+        level = level
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| parent(&pair[0], &pair[1]))
+            .collect();
         pos /= 2;
     }
     Some(MerkleProof { siblings })
@@ -70,10 +84,10 @@ pub fn verify_merkle_proof(
     let mut pos = index;
     for (sibling, sibling_is_right) in &proof.siblings {
         current = if *sibling_is_right {
-            debug_assert_eq!(pos % 2, 0);
+            debug_assert!(pos.is_multiple_of(2));
             parent(&current, sibling)
         } else {
-            debug_assert_eq!(pos % 2, 1);
+            debug_assert!(!pos.is_multiple_of(2));
             parent(sibling, &current)
         };
         pos /= 2;
@@ -98,7 +112,10 @@ mod tests {
         assert_eq!(merkle_root(&[]), ZERO_HASH);
         assert_eq!(merkle_root(&[a]), a);
         assert_eq!(merkle_root(&[a, b]), parent(&a, &b));
-        assert_eq!(merkle_root(&[a, b, c]), parent(&parent(&a, &b), &parent(&c, &c)));
+        assert_eq!(
+            merkle_root(&[a, b, c]),
+            parent(&parent(&a, &b), &parent(&c, &c))
+        );
     }
 
     proptest! {

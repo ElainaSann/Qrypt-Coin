@@ -2,15 +2,16 @@
 
 use crate::backend::{BlockMeta, BlockUndo, ChainBackend, ChainState, CommitOp, UtxoKey};
 use crate::error::ConsensusError;
-use crate::validation::{MapUtxoView, ValidatedBlock, validate_block};
+use crate::validation::{BlockContext, MapUtxoView, ValidatedBlock, validate_block};
 use primitive_types::U256;
+use qrypt_core::Hash;
 use qrypt_core::block::Block;
 use qrypt_core::genesis::genesis_block;
 use qrypt_core::params::Params;
 use qrypt_core::transaction::Utxo;
-use qrypt_core::Hash;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::RwLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +19,12 @@ pub enum AcceptResult {
     /// Block extended the active tip.
     Extended { height: u64, hash: Hash },
     /// A competing valid chain replaced the active chain.
-    Reorged { disconnected: u64, connected: u64, new_tip: Hash, new_height: u64 },
+    Reorged {
+        disconnected: u64,
+        connected: u64,
+        new_tip: Hash,
+        new_height: u64,
+    },
     /// Valid block on a side branch that did not win fork choice.
     Fork { height: u64, hash: Hash },
     /// Block already known (duplicate).
@@ -39,6 +45,9 @@ pub struct Consensus<B: ChainBackend> {
     pub genesis_hash: Hash,
     backend: Arc<B>,
     inner: RwLock<EngineInner>,
+    /// Serializes block acceptance so validation, fork choice, commit and the in-memory state
+    /// update happen as one atomic critical section.
+    accept_lock: Mutex<()>,
 }
 
 impl<B: ChainBackend> Consensus<B> {
@@ -49,7 +58,8 @@ impl<B: ChainBackend> Consensus<B> {
         let existing_state = backend.get_state()?;
 
         if existing_state.is_none() {
-            let work = qrypt_core::target::block_work(params.pow_limit, &genesis.block.header.target);
+            let work =
+                qrypt_core::target::block_work(params.pow_limit, &genesis.block.header.target);
             let meta = BlockMeta {
                 height: 0,
                 cumulative_work: work,
@@ -68,14 +78,22 @@ impl<B: ChainBackend> Consensus<B> {
                 CommitOp::PutBlock {
                     block: genesis.block,
                     meta: meta.clone(),
-                    undo: BlockUndo { spent: vec![], added: vec![] },
+                    undo: BlockUndo {
+                        spent: vec![],
+                        added: vec![],
+                    },
                 },
-                CommitOp::SetMainHash { height: 0, hash: genesis_hash },
+                CommitOp::SetMainHash {
+                    height: 0,
+                    hash: genesis_hash,
+                },
                 CommitOp::SetState(state),
             ])?;
         }
 
-        let state = backend.get_state()?.ok_or(ConsensusError::Storage("missing chain state".into()))?;
+        let state = backend
+            .get_state()?
+            .ok_or(ConsensusError::Storage("missing chain state".into()))?;
         let metas: HashMap<Hash, BlockMeta> = backend.all_metas()?.into_iter().collect();
         let utxos: HashMap<UtxoKey, Utxo> = backend.all_utxos()?.into_iter().collect();
         let mut main = HashMap::new();
@@ -88,7 +106,13 @@ impl<B: ChainBackend> Consensus<B> {
             params,
             genesis_hash,
             backend,
-            inner: RwLock::new(EngineInner { state, metas, utxos, main }),
+            inner: RwLock::new(EngineInner {
+                state,
+                metas,
+                utxos,
+                main,
+            }),
+            accept_lock: Mutex::new(()),
         })
     }
 
@@ -129,7 +153,12 @@ impl<B: ChainBackend> Consensus<B> {
     }
 
     pub fn get_utxo(&self, prev_tx: &Hash, prev_out: u32) -> Option<Utxo> {
-        self.inner.read().unwrap().utxos.get(&(*prev_tx, prev_out)).cloned()
+        self.inner
+            .read()
+            .unwrap()
+            .utxos
+            .get(&(*prev_tx, prev_out))
+            .cloned()
     }
 
     pub fn utxo_snapshot(&self) -> HashMap<UtxoKey, Utxo> {
@@ -137,7 +166,11 @@ impl<B: ChainBackend> Consensus<B> {
     }
 
     /// Main-chain blocks from `start_height` (inclusive), up to `limit` blocks.
-    pub fn main_chain_blocks(&self, start_height: u64, limit: usize) -> Result<Vec<Block>, ConsensusError> {
+    pub fn main_chain_blocks(
+        &self,
+        start_height: u64,
+        limit: usize,
+    ) -> Result<Vec<Block>, ConsensusError> {
         let (tip_height, main) = {
             let g = self.inner.read().unwrap();
             (g.state.height, g.main.clone())
@@ -167,6 +200,7 @@ impl<B: ChainBackend> Consensus<B> {
 
     /// Accept a block with an explicit `now` (Unix seconds) for deterministic testing.
     pub fn accept_block_at(&self, block: &Block, now: u64) -> Result<AcceptResult, ConsensusError> {
+        let _guard = self.accept_lock.lock().unwrap_or_else(|e| e.into_inner());
         let hash = block.hash();
         let parent_hash = block.prev_hash();
         {
@@ -185,18 +219,21 @@ impl<B: ChainBackend> Consensus<B> {
         let mtp = self.median_time_past_at(&parent_hash)?;
         let anchor_ts = self.retarget_anchor_at(&parent_hash, height)?;
 
-        let validated = validate_block(
-            block,
+        let ctx = BlockContext {
             height,
             parent_hash,
-            &parent_meta,
-            &MapUtxoView(utxo_map),
             parent_minted,
             mtp,
-            anchor_ts,
+            retarget_anchor_ts: anchor_ts,
             now,
+            genesis_hash: self.genesis_hash,
+        };
+        let validated = validate_block(
+            block,
+            &parent_meta,
+            &MapUtxoView(utxo_map),
             &self.params,
-            self.genesis_hash,
+            &ctx,
         )?;
 
         let new_work = parent_meta
@@ -258,7 +295,9 @@ impl<B: ChainBackend> Consensus<B> {
             // Tentatively build the replacement UTXO state and full atomic commit ops.
             let mut trial = self.utxo_state_at(&ancestor)?;
             for (h, old_hash) in old_branch.iter().rev() {
-                let undo = self.backend.get_undo(old_hash)?
+                let undo = self
+                    .backend
+                    .get_undo(old_hash)?
                     .ok_or(ConsensusError::Storage("missing undo".into()))?;
                 for (key, utxo) in &undo.spent {
                     trial.insert(*key, utxo.clone());
@@ -269,12 +308,19 @@ impl<B: ChainBackend> Consensus<B> {
                 ops.push(CommitOp::DeleteMainHash { height: *h });
             }
             for (h, new_hash) in &new_branch {
-                let block = self.backend.get_block(new_hash)?
+                let block = self
+                    .backend
+                    .get_block(new_hash)?
                     .ok_or(ConsensusError::Storage("missing branch block".into()))?;
-                let undo = self.backend.get_undo(new_hash)?
+                let undo = self
+                    .backend
+                    .get_undo(new_hash)?
                     .ok_or(ConsensusError::Storage("missing branch undo".into()))?;
                 apply_block_forward(&mut trial, &undo, &block, *h);
-                ops.push(CommitOp::SetMainHash { height: *h, hash: *new_hash });
+                ops.push(CommitOp::SetMainHash {
+                    height: *h,
+                    hash: *new_hash,
+                });
             }
             apply_block_forward(&mut trial, &validated.undo, block, height);
             ops.push(CommitOp::SetMainHash { height, hash });
@@ -332,7 +378,9 @@ impl<B: ChainBackend> Consensus<B> {
             if meta.height == 0 {
                 break;
             }
-            let block = self.backend.get_block(&cursor)?
+            let block = self
+                .backend
+                .get_block(&cursor)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
             cursor = block.prev_hash();
         }
@@ -341,8 +389,12 @@ impl<B: ChainBackend> Consensus<B> {
     }
 
     /// Timestamp of the block `retarget_interval` blocks before `height` on `chain_tip`'s chain.
-    fn retarget_anchor_at(&self, chain_tip: &Hash, height: u64) -> Result<Option<u64>, ConsensusError> {
-        if height == 0 || height % self.params.retarget_interval != 0 {
+    fn retarget_anchor_at(
+        &self,
+        chain_tip: &Hash,
+        height: u64,
+    ) -> Result<Option<u64>, ConsensusError> {
+        if height == 0 || !height.is_multiple_of(self.params.retarget_interval) {
             return Ok(None);
         }
         let anchor_height = height - self.params.retarget_interval;
@@ -350,7 +402,11 @@ impl<B: ChainBackend> Consensus<B> {
         Ok(anchor.and_then(|h| self.get_meta(&h)).map(|m| m.timestamp))
     }
 
-    fn hash_on_chain_at_height(&self, chain_tip: &Hash, target_height: u64) -> Result<Option<Hash>, ConsensusError> {
+    fn hash_on_chain_at_height(
+        &self,
+        chain_tip: &Hash,
+        target_height: u64,
+    ) -> Result<Option<Hash>, ConsensusError> {
         let tip_meta = self.get_meta(chain_tip).ok_or(ConsensusError::Orphan)?;
         if target_height > tip_meta.height {
             return Ok(None);
@@ -358,7 +414,9 @@ impl<B: ChainBackend> Consensus<B> {
         let mut cursor = *chain_tip;
         let mut h = tip_meta.height;
         while h > target_height {
-            let block = self.backend.get_block(&cursor)?
+            let block = self
+                .backend
+                .get_block(&cursor)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
             cursor = block.prev_hash();
             h -= 1;
@@ -373,13 +431,17 @@ impl<B: ChainBackend> Consensus<B> {
         let mut ma = self.get_meta(&a).ok_or(ConsensusError::Orphan)?;
         let mut mb = self.get_meta(&b).ok_or(ConsensusError::Orphan)?;
         while ma.height > mb.height {
-            let block = self.backend.get_block(&a)?
+            let block = self
+                .backend
+                .get_block(&a)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
             a = block.prev_hash();
             ma = self.get_meta(&a).ok_or(ConsensusError::Orphan)?;
         }
         while mb.height > ma.height {
-            let block = self.backend.get_block(&b)?
+            let block = self
+                .backend
+                .get_block(&b)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
             b = block.prev_hash();
             mb = self.get_meta(&b).ok_or(ConsensusError::Orphan)?;
@@ -388,9 +450,13 @@ impl<B: ChainBackend> Consensus<B> {
             if ma.height == 0 || mb.height == 0 {
                 return Err(ConsensusError::NoCommonAncestor);
             }
-            let ba = self.backend.get_block(&a)?
+            let ba = self
+                .backend
+                .get_block(&a)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
-            let bb = self.backend.get_block(&b)?
+            let bb = self
+                .backend
+                .get_block(&b)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
             a = ba.prev_hash();
             b = bb.prev_hash();
@@ -401,7 +467,11 @@ impl<B: ChainBackend> Consensus<B> {
     }
 
     /// Blocks from `ancestor` (exclusive) to `descendant` (inclusive) in ascending height order.
-    pub fn chain_between(&self, ancestor: &Hash, descendant: &Hash) -> Result<Vec<(u64, Hash)>, ConsensusError> {
+    pub fn chain_between(
+        &self,
+        ancestor: &Hash,
+        descendant: &Hash,
+    ) -> Result<Vec<(u64, Hash)>, ConsensusError> {
         let mut path = Vec::new();
         let mut cursor = *descendant;
         loop {
@@ -413,7 +483,9 @@ impl<B: ChainBackend> Consensus<B> {
             if meta.height == 0 {
                 return Err(ConsensusError::NoCommonAncestor);
             }
-            let block = self.backend.get_block(&cursor)?
+            let block = self
+                .backend
+                .get_block(&cursor)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
             cursor = block.prev_hash();
         }
@@ -422,21 +494,30 @@ impl<B: ChainBackend> Consensus<B> {
     }
 
     /// Reconstruct the UTXO set as it was at `chain_tip` (which may be on a side branch).
-    pub fn utxo_state_at(&self, chain_tip: &Hash) -> Result<HashMap<UtxoKey, Utxo>, ConsensusError> {
+    pub fn utxo_state_at(
+        &self,
+        chain_tip: &Hash,
+    ) -> Result<HashMap<UtxoKey, Utxo>, ConsensusError> {
         let active_tip = self.tip();
         let ancestor = self.common_ancestor(chain_tip, &active_tip)?;
         let mut map = self.inner.read().unwrap().utxos.clone();
         let old_branch = self.chain_between(&ancestor, &active_tip)?;
         for (_, old_hash) in old_branch.iter().rev() {
-            let undo = self.backend.get_undo(old_hash)?
+            let undo = self
+                .backend
+                .get_undo(old_hash)?
                 .ok_or(ConsensusError::Storage("missing undo".into()))?;
             apply_undo_to_map(&mut map, &undo);
         }
         let new_branch = self.chain_between(&ancestor, chain_tip)?;
         for (h, new_hash) in &new_branch {
-            let block = self.backend.get_block(new_hash)?
+            let block = self
+                .backend
+                .get_block(new_hash)?
                 .ok_or(ConsensusError::Storage("missing block".into()))?;
-            let undo = self.backend.get_undo(new_hash)?
+            let undo = self
+                .backend
+                .get_undo(new_hash)?
                 .ok_or(ConsensusError::Storage("missing undo".into()))?;
             apply_block_forward(&mut map, &undo, &block, *h);
         }
@@ -461,30 +542,40 @@ pub fn apply_block_forward(
     block: &Block,
     height: u64,
 ) {
-    for (key, _) in &undo.spent {
-        map.remove(key);
-    }
+    // Insert all created outputs first, then remove every consumed output, including outputs
+    // that were created and spent by the same block (intra-block spends).
     for (key, utxo) in added_utxos_from_block(block, height) {
         map.insert(key, utxo);
+    }
+    for (key, _) in &undo.spent {
+        map.remove(key);
     }
 }
 
 fn apply_delta(map: &mut HashMap<UtxoKey, Utxo>, delta: &ValidatedBlock) {
-    for (key, _) in &delta.spent {
-        map.remove(key);
-    }
+    // Insert created outputs first, then delete spent outputs. An output created and spent
+    // within the same block appears in both lists and must end up absent from the UTXO set.
     for (key, utxo) in &delta.added {
         map.insert(*key, utxo.clone());
+    }
+    for (key, _) in &delta.spent {
+        map.remove(key);
     }
 }
 
 fn delta_ops(delta: &ValidatedBlock) -> Vec<CommitOp> {
+    // Persist created outputs first, then deletes, matching in-memory `apply_delta`.
+    // An output created and spent within the same block appears in both lists and must
+    // end up deleted in persistent storage.
     let mut ops = Vec::with_capacity(delta.spent.len() + delta.added.len());
+    for (key, utxo) in &delta.added {
+        ops.push(CommitOp::PutUtxo {
+            key: *key,
+            utxo: utxo.clone(),
+        });
+    }
     for (key, _) in &delta.spent {
         ops.push(CommitOp::DeleteUtxo { key: *key });
-    }
-    for (key, utxo) in &delta.added {
-        ops.push(CommitOp::PutUtxo { key: *key, utxo: utxo.clone() });
     }
     ops
 }
@@ -497,7 +588,10 @@ fn utxo_diff_ops(
     let mut ops = Vec::new();
     for (key, utxo) in target {
         if current.get(key) != Some(utxo) {
-            ops.push(CommitOp::PutUtxo { key: *key, utxo: utxo.clone() });
+            ops.push(CommitOp::PutUtxo {
+                key: *key,
+                utxo: utxo.clone(),
+            });
         }
     }
     for key in current.keys() {
@@ -527,4 +621,3 @@ pub fn added_utxos_from_block(block: &Block, height: u64) -> Vec<(UtxoKey, Utxo)
     }
     out
 }
-

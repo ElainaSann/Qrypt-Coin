@@ -4,8 +4,8 @@
 //! The crate `ml-dsa` has not been independently audited; see docs/CRYPTOGRAPHY.md.
 
 use ml_dsa::{
-    Generate, KeyExport, KeyInit, Keypair, MlDsa65, Signature as MlDsaSignature,
-    SignatureEncoding, Signer, SigningKey, Verifier, VerifyingKey,
+    Generate, KeyExport, KeyInit, Keypair, MlDsa65, Signature as MlDsaSignature, SignatureEncoding,
+    Signer, SigningKey, Verifier, VerifyingKey,
 };
 use thiserror::Error;
 use zeroize::Zeroize;
@@ -77,7 +77,10 @@ impl KeyPair {
         seed_arr.copy_from_slice(seed);
         let sk = SigningKey::<MlDsa65>::new(&seed_arr.into());
         let public_key = sk.verifying_key().to_bytes().to_vec();
-        Ok(Self { seed: seed_arr, public_key })
+        Ok(Self {
+            seed: seed_arr,
+            public_key,
+        })
     }
 
     /// Export the secret seed (caller must protect and zeroize it).
@@ -110,12 +113,12 @@ pub fn verify_signature(
     if signature.len() != ML_DSA_65_SIG_LEN {
         return Err(CryptoError::InvalidSignatureLength(signature.len()));
     }
-    let vk_bytes: ml_dsa::EncodedVerifyingKey<MlDsa65> = public_key
-        .try_into()
-        .map_err(|_| CryptoError::Encoding)?;
+    let vk_bytes: ml_dsa::EncodedVerifyingKey<MlDsa65> =
+        public_key.try_into().map_err(|_| CryptoError::Encoding)?;
     let vk = VerifyingKey::<MlDsa65>::new(&vk_bytes);
     let sig = MlDsaSignature::<MlDsa65>::try_from(signature).map_err(|_| CryptoError::Encoding)?;
-    vk.verify(message, &sig).map_err(|_| CryptoError::InvalidSignature)
+    vk.verify(message, &sig)
+        .map_err(|_| CryptoError::InvalidSignature)
 }
 
 #[cfg(test)]
